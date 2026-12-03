@@ -20,6 +20,37 @@ fn formats_embedded_blocks() {
 }
 
 #[test]
+fn formats_embedded_script_with_unaligned_source_indent() {
+  let input = "Hello\n   <script>const total=1+2;</script>\nBye\n";
+  let external = |lang: &str, text: &str, _: u32| {
+    assert_eq!(lang, "js");
+    assert_eq!(text, "const total=1+2;");
+    Ok(Some("const total = 1 + 2;\n".to_string()))
+  };
+  let mut options = config();
+  options.indent_width = 2;
+  let result = format_text_with_external(Path::new("a.html"), input, &options, &external)
+    .unwrap()
+    .unwrap();
+  assert!(result.contains("const total = 1 + 2;"));
+}
+
+#[test]
+fn keeps_embedded_literal_whitespace_in_indented_text_flow() {
+  let input = "Intro\n  <script>const note = `first\nsecond`;</script>\nEnd\n";
+  let external = |_: &str, text: &str, _: u32| Ok(Some(text.to_string()));
+  let mut options = config();
+  options.indent_width = 2;
+  let result = format_text_with_external(Path::new("a.html"), input, &options, &external)
+    .unwrap()
+    .unwrap();
+  assert_eq!(
+    result,
+    "Intro\n  <script>\nconst note = `first\nsecond`;\n  </script>\nEnd\n"
+  );
+}
+
+#[test]
 fn external_decline_keeps_contents_verbatim() {
   let input = "<div>\n<style>\n  .a{}\n</style>\n</div>\n";
   let external = |_: &str, _: &str, _: u32| Ok(None);
