@@ -1,0 +1,32 @@
+~~ indentWidth: 2 ~~
+== keep the opening tag's indentation inside a layout ==
+{{ layout "layout.vto" }}
+  <header>
+    <h1>
+      {{ title }}
+    </h1>
+  </header>
+{{ /layout }}
+
+[expect]
+{{ layout "layout.vto" }}
+  <header>
+    <h1>
+      {{ title }}
+    </h1>
+  </header>
+{{ /layout }}
+
+== format structural children relative to their opening tag ==
+{{ layout "layout.vto" }}
+  <section>
+<div></div>
+    </section>
+{{ /layout }}
+
+[expect]
+{{ layout "layout.vto" }}
+  <section>
+    <div></div>
+  </section>
+{{ /layout }}

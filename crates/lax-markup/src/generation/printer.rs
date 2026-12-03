@@ -1,5 +1,6 @@
 use dprint_core::formatting::PrintItems;
 use dprint_core::formatting::Signal;
+use dprint_core::formatting::ir_helpers::with_indent_times;
 use lax_core::FlowClass;
 use lax_core::FlowPrinter;
 use lax_core::contains_directive;
@@ -30,6 +31,9 @@ struct Context<'a> {
   source: &'a str,
   ignore_directive: &'a str,
   line_width: u32,
+  indent_width: usize,
+  use_tabs: bool,
+  flow_indent: u8,
   external: Option<&'a ExternalFormatter<'a>>,
   external_error: &'a RefCell<Option<anyhow::Error>>,
 }
@@ -46,6 +50,9 @@ pub fn generate(
     source,
     ignore_directive: &config.ignore_node_comment_text,
     line_width: config.line_width,
+    indent_width: usize::from(config.indent_width),
+    use_tabs: config.use_tabs,
+    flow_indent: 0,
     external,
     external_error,
   };
@@ -162,12 +169,61 @@ fn gen_flow_children(nodes: &[Node], items: &mut PrintItems, ctx: &Context) {
       push_text(items, &ctx.source[prev_end..start]);
     }
     match node {
-      Node::Element { .. } => gen_node(node, items, ctx),
+      Node::Element { .. } => gen_flow_element(node, items, ctx),
       // text keeps its `{{ }}` interpolations formatted, matching what the
       // verbatim path used to do for the document as a whole
       _ => push_content(items, &ctx.source[start..end], ctx),
     }
     prev_end = Some(end);
+  }
+}
+
+fn gen_flow_element(node: &Node, items: &mut PrintItems, ctx: &Context) {
+  let before = &ctx.source[..node.span().0];
+  let before_indent = before.trim_end_matches([' ', '\t']);
+  let indent = &before[before_indent.len()..];
+  if ctx.indent_width == 0 || indent.is_empty() || (!before_indent.is_empty() && !before_indent.ends_with('\n')) {
+    gen_node(node, items, ctx);
+    return;
+  }
+
+  let (unit, width) = if ctx.use_tabs {
+    (b'\t', 1)
+  } else {
+    (b' ', ctx.indent_width)
+  };
+  // Adopt the source indentation when the printer can reproduce it.
+  if !indent.len().is_multiple_of(width) || !indent.bytes().all(|byte| byte == unit) {
+    gen_node(node, items, ctx);
+    return;
+  }
+  let Ok(base) = u8::try_from(indent.len() / width) else {
+    gen_node(node, items, ctx);
+    return;
+  };
+  // dprint stores its indentation level in a u8.
+  if !subtree_fits_indent(node, u8::MAX - base) {
+    gen_node(node, items, ctx);
+    return;
+  }
+
+  // The first line already has its source indentation. Render generated
+  // continuations relative to it so a template's surrounding layout survives.
+  let ctx = Context {
+    flow_indent: base,
+    ..*ctx
+  };
+  let mut element = PrintItems::new();
+  gen_node(node, &mut element, &ctx);
+  items.extend(with_indent_times(element, u32::from(base)));
+}
+
+fn subtree_fits_indent(node: &Node, remaining: u8) -> bool {
+  match node {
+    Node::Element { children, .. } => remaining
+      .checked_sub(1)
+      .is_some_and(|remaining| children.iter().all(|child| subtree_fits_indent(child, remaining))),
+    _ => true,
   }
 }
 
@@ -217,12 +273,17 @@ fn gen_node(node: &Node, items: &mut PrintItems, ctx: &Context) {
             }
             return;
           }
-          // script and style contents sit at the same level as their tag,
-          // matching the markup_fmt and dprint default that the Vue and
-          // Svelte ecosystems expect
+          // External script and style text can include whitespace-sensitive
+          // values. Keep its existing relative indentation in text flow.
+          for _ in 0..ctx.flow_indent {
+            items.push_signal(Signal::FinishIndent);
+          }
           for line in formatted.trim_end().split('\n') {
             items.push_signal(Signal::NewLine);
             lax_core::push_text_line(items, line.trim_end_matches('\r'));
+          }
+          for _ in 0..ctx.flow_indent {
+            items.push_signal(Signal::StartIndent);
           }
           if *closed {
             items.push_signal(Signal::NewLine);
